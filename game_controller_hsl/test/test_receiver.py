@@ -11,6 +11,7 @@ from rclpy.clock_type import ClockType
 from rclpy.time import Time
 from std_msgs.msg import Header
 
+
 def test_build_game_control_return_data_converts_ros_msg_to_protocol(receiver) -> None:
     receiver._clock.now.return_value = Time(seconds=12, clock_type=ClockType.ROS_TIME)
 
@@ -28,14 +29,13 @@ def test_build_game_control_return_data_converts_ros_msg_to_protocol(receiver) -
 
 
 def test_build_game_control_return_data_marks_unseen_ball(receiver) -> None:
-    packet = GameControlReturnDataStruct.parse(
-        receiver.build_game_control_return_data(PlayerStateResponse())
-    )
+    packet = GameControlReturnDataStruct.parse(receiver.build_game_control_return_data(PlayerStateResponse()))
 
     assert packet.ball_age == -1.0
     assert packet.pose == pytest.approx([0.0, 0.0, 0.0])
     assert packet.ball == pytest.approx([0.0, 0.0])
     assert packet.fallen is False
+
 
 def test_build_game_state_msg_converts_protocol_to_ros_msg(receiver) -> None:
     packet = GameControlDataStruct.parse(game_control_data())
@@ -71,16 +71,17 @@ def test_build_game_state_msg_converts_protocol_to_ros_msg(receiver) -> None:
     assert msg.team_mates_with_yellow_card == [False, True] + [False] * 18
     assert msg.team_mates_with_red_card == [True, False] + [False] * 18
 
+
 def game_control_data() -> bytes:
     return GameControlDataStruct.build(
         dict(
             packet_number=1,
             players_per_team=4,
-            competition_type=0, # COMPETITION_TYPE_SMALL
+            competition_type=0,  # COMPETITION_TYPE_SMALL
             stopped=False,
-            game_phase=0, # GAME_PHASE_NORMAL
-            state=3, # STATE_PLAYING
-            set_play=0, # SET_PLAY_NONE
+            game_phase=0,  # GAME_PHASE_NORMAL
+            state=3,  # STATE_PLAYING
+            set_play=0,  # SET_PLAY_NONE
             first_half=True,
             kicking_team=1,
             secs_remaining=300,
@@ -88,8 +89,8 @@ def game_control_data() -> bytes:
             teams=[
                 dict(
                     team_number=6,
-                    field_player_color=1, # "TEAM_COLOR_RED
-                    goalkeeper_color=3, # "TEAM_COLOR_BLACK
+                    field_player_color=1,  # "TEAM_COLOR_RED
+                    goalkeeper_color=3,  # "TEAM_COLOR_BLACK
                     goalkeeper=1,
                     score=1,
                     penalty_shot=0,
@@ -97,27 +98,29 @@ def game_control_data() -> bytes:
                     message_budget=10,
                     players=[
                         dict(
-                            penalty=12, # PENALTY_SENT_OFF
+                            penalty=12,  # PENALTY_SENT_OFF
                             secs_till_unpenalized=0,
                             cautions=2,
                         ),
                         dict(
-                            penalty=2, # PENALTY_MOTION_IN_SET
+                            penalty=2,  # PENALTY_MOTION_IN_SET
                             secs_till_unpenalized=16,
                             cautions=1,
                         ),
-                    ] + [
+                    ]
+                    + [
                         dict(
-                            penalty=0, # PENALTY_NONE
+                            penalty=0,  # PENALTY_NONE
                             secs_till_unpenalized=0,
                             cautions=0,
-                        ) for _ in range(18)
-                    ]
+                        )
+                        for _ in range(18)
+                    ],
                 ),
                 dict(
                     team_number=7,
-                    field_player_color=0, # TEAM_COLOR_BLUE
-                    goalkeeper_color=4, # TEAM_COLOR_WHITE
+                    field_player_color=0,  # TEAM_COLOR_BLUE
+                    goalkeeper_color=4,  # TEAM_COLOR_WHITE
                     goalkeeper=1,
                     score=0,
                     penalty_shot=0,
@@ -125,15 +128,17 @@ def game_control_data() -> bytes:
                     message_budget=10,
                     players=[
                         dict(
-                            penalty=0, # PENALTY_NONE
+                            penalty=0,  # PENALTY_NONE
                             secs_till_unpenalized=0,
                             cautions=0,
-                        ) for _ in range(20)
+                        )
+                        for _ in range(20)
                     ],
                 ),
             ],
         )
     )
+
 
 def player_state_response(player_pose_yaw) -> PlayerStateResponse:
     return PlayerStateResponse(

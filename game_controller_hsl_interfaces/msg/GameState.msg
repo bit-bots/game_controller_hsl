@@ -42,7 +42,11 @@ uint8 set_play
 
 bool first_half
 bool stopped
+
+# Team number of the team taking the next kick-off or set play, or KICKING_TEAM_NONE
+uint8 KICKING_TEAM_NONE = 255
 uint8 kicking_team
+
 uint8 own_score
 uint8 rival_score
 

@@ -96,7 +96,7 @@ class SimGameState(Node):
 
         if team_id is None:
             self.logger.warn("No team_id found in parameter blackboard")
-            params["team_id"]= int(input("Please enter team id: "))
+            params["team_id"] = int(input("Please enter team id: "))
 
         if bot_id is None:
             self.logger.warn("No bot_id found in parameter blackboard, assuming player 1")
@@ -194,7 +194,7 @@ class SimGameState(Node):
         game_state_msg.team_mates_with_penalty[player_index] = game_state_msg.penalized
         game_state_msg.team_mates_with_yellow_card[player_index] = game_state_msg.has_yellow_card
 
-    def key_mapping_info(self ) -> str:
+    def key_mapping_info(self) -> str:
         def build_key_mapping_string(key_mapping: dict[str, tuple[str, int]]) -> str:
             bindings = []
             for key, mapping in key_mapping.items():
