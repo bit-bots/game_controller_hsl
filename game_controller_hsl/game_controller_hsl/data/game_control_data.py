@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-# -*- coding:utf-8 -*-
 
 from construct import (
     Array,
@@ -20,7 +19,8 @@ MAX_NUM_PLAYERS = 20
 Short = Int16ul
 
 RobotInfoStruct = Struct(
-    "penalty" / Enum(
+    "penalty"
+    / Enum(
         Byte,
         PENALTY_NONE=0,
         PENALTY_ILLEGAL_POSITIONING=1,

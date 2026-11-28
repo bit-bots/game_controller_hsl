@@ -15,21 +15,18 @@
 import socket
 
 import rclpy
-
-from ros2_numpy import numpify
-
 from construct import ConstError, Container
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
+from game_controller_hsl_interfaces.msg import GameState, PlayerStateResponse
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.time import Time
+from ros2_numpy import numpify
 from std_msgs.msg import Header
+from tf_transformations import euler_from_quaternion
 
 from game_controller_hsl.data import GameControlDataStruct, GameControlReturnDataStruct
 from game_controller_hsl.utils import get_parameters_from_other_node
-from game_controller_hsl_interfaces.msg import GameState, PlayerStateResponse
-
-from tf_transformations import euler_from_quaternion
 
 
 class GameStateReceiver(Node):
@@ -66,7 +63,9 @@ class GameStateReceiver(Node):
                 "No team_id and bot_id parameter set in game_controller, getting them from blackboard"
             )
             # Get the parameter names from the parameter server
-            param_blackboard_name: str = self.get_parameter("parameter_blackboard_name").get_parameter_value().string_value
+            param_blackboard_name: str = (
+                self.get_parameter("parameter_blackboard_name").get_parameter_value().string_value
+            )
             team_id_param_name: str = self.get_parameter("team_id_param_name").get_parameter_value().string_value
             bot_id_param_name: str = self.get_parameter("bot_id_param_name").get_parameter_value().string_value
 
@@ -100,7 +99,7 @@ class GameStateReceiver(Node):
     def player_state_cb(self, msg: PlayerStateResponse):
         self.player_state_msg = msg
 
-    def _open_socket(self, address: tuple[str, str]) -> socket.socket:
+    def _open_socket(self, address: tuple[str, int]) -> socket.socket:
         """Creates a UDP socket to listen on the given address and port with a timeout of 2 seconds."""
         udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -180,7 +179,7 @@ class GameStateReceiver(Node):
         pose = [
             player_state.pose.pose.position.x * 1000.0,
             player_state.pose.pose.position.y * 1000.0,
-            euler_from_quaternion(numpify(player_state.pose.pose.orientation))[2]
+            euler_from_quaternion(numpify(player_state.pose.pose.orientation))[2],
         ]
 
         ball_age = -1.0
@@ -200,7 +199,7 @@ class GameStateReceiver(Node):
                 fallen=player_state.fallen,
                 pose=pose,
                 ball_age=ball_age,
-                ball=ball
+                ball=ball,
             )
         )
 
@@ -218,8 +217,12 @@ class GameStateReceiver(Node):
         """Builds a GameState ros message from the game state received from the game controller"""
 
         # Get the team objects sorted into own and rival team
-        own_team = GameStateReceiver.select_team_by(lambda team: team.team_number == self.team_number, game_control_data.teams)
-        rival_team = GameStateReceiver.select_team_by(lambda team: team.team_number != self.team_number, game_control_data.teams)
+        own_team = GameStateReceiver.select_team_by(
+            lambda team: team.team_number == self.team_number, game_control_data.teams
+        )
+        rival_team = GameStateReceiver.select_team_by(
+            lambda team: team.team_number != self.team_number, game_control_data.teams
+        )
 
         # Add some assertions to make sure everything is fine
         assert not (own_team is None or rival_team is None), (
@@ -249,7 +252,7 @@ class GameStateReceiver(Node):
             penalized_in_place=this_robot.penalty.intvalue == GameState.PENALTY_MOTION_IN_SET,
             seconds_till_unpenalized=this_robot.secs_till_unpenalized,
             cautions=this_robot.cautions,
-            has_yellow_card=this_robot.cautions== 1,
+            has_yellow_card=this_robot.cautions == 1,
             has_red_card=this_robot.penalty.intvalue == GameState.PENALTY_SENT_OFF,
             own_player_color=own_team.field_player_color.intvalue,
             own_goalie_color=own_team.goalkeeper_color.intvalue,
@@ -259,10 +262,11 @@ class GameStateReceiver(Node):
             single_shots=own_team.single_shots,
             message_budget=own_team.message_budget,
             team_mates_with_penalty=[player.penalty.intvalue != GameState.PENALTY_NONE for player in own_team.players],
-            team_mates_with_yellow_card = [player.cautions == 1 for player in own_team.players],
-            team_mates_with_red_card = [player.penalty.intvalue == GameState.PENALTY_SENT_OFF for player in own_team.players],
+            team_mates_with_yellow_card=[player.cautions == 1 for player in own_team.players],
+            team_mates_with_red_card=[
+                player.penalty.intvalue == GameState.PENALTY_SENT_OFF for player in own_team.players
+            ],
         )
-
 
     def get_time_since_last_package(self) -> Duration:
         """Returns the time in seconds since the last package was received"""
