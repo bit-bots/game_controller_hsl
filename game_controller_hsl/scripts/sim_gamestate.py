@@ -8,13 +8,14 @@
 import select
 import sys
 import termios
+import time
 import tty
 
 import rclpy
+from game_controller_hsl.sim_clock import SimGameClock
 from game_controller_hsl.utils import get_parameters_from_other_node
 from game_controller_hsl_interfaces.msg import GameState
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile
 
 
 class SimGameState(Node):
@@ -51,6 +52,15 @@ class SimGameState(Node):
         super().__init__("sim_gamestate")
         self.logger = self.get_logger()
 
+        # Defaults follow the HSL rules: the duration of a half, the time after which the ball is
+        # free during a kick-off, and the rate at which the GameController sends its state.
+        half_duration = self.declare_parameter("half_duration", 600.0).value
+        kickoff_duration = self.declare_parameter("kickoff_ball_free_duration", 10.0).value
+        self.publish_period = self.declare_parameter("publish_period", 0.5).value
+        if self.publish_period <= 0:
+            raise ValueError(f"parameter 'publish_period' must be positive, got {self.publish_period}")
+        self.clock = SimGameClock(half_duration, kickoff_duration, self.now_seconds())
+
         params = self.load_parameters()
         self.team_id = int(params["team_id"])
         self.player_number = int(params["bot_id"])
@@ -58,11 +68,11 @@ class SimGameState(Node):
 
         self.settings = termios.tcgetattr(sys.stdin)
 
-        self.publisher = self.create_publisher(
-            GameState,
-            "gamestate",
-            QoSProfile(durability=DurabilityPolicy.TRANSIENT_LOCAL, depth=1),
-        )
+        # Same QoS as the real GameController receiver
+        self.publisher = self.create_publisher(GameState, "gamestate", 1)
+
+    def now_seconds(self) -> float:
+        return self.get_clock().now().nanoseconds / 1e9
 
     def load_parameters(self) -> dict[str, int | str]:
         """
@@ -96,7 +106,6 @@ class SimGameState(Node):
 
     def create_game_state_msg(self):
         game_state_msg = GameState()
-        game_state_msg.header.stamp = self.get_clock().now().to_msg()
         game_state_msg.players_per_team = self.DEFAULT_PLAYERS_PER_TEAM
         game_state_msg.kicking_team = self.team_id
 
@@ -157,6 +166,13 @@ class SimGameState(Node):
                 game_state_msg.kicking_team = self.team_id
         elif key == "s":
             game_state_msg.stopped = not game_state_msg.stopped
+        elif key == "n":
+            self.clock.start_second_half(game_state_msg)
+            # The second half is kicked off by the other team
+            if game_state_msg.kicking_team == self.team_id:
+                game_state_msg.kicking_team = self.team_id + 1
+            else:
+                game_state_msg.kicking_team = self.team_id
         elif key == "+":
             game_state_msg.own_score += 1
             game_state_msg.main_state = GameState.STATE_READY
@@ -205,20 +221,8 @@ t:     toggle kicking team
 s:     toggle stopped state
 +:     increase own score by 1
 -:     increase rival score by 1
-
-Competition Type:    0, Game Phase: 0
-Main State:          0, Set Play:   0
-
-Kicking Team:
-Penalized:
-In Place Penalized:
-Yellow Card:
-Red Card:
-Stopped:
-
-Goals(Own : Rival):
-
-CTRL-C to quit"""
+n:     start the second half (resets the game clock, other team kicks off)
+"""
 
     def game_state_info(self, game_state_msg: GameState):
         return f"""
@@ -234,37 +238,54 @@ Stopped:            {game_state_msg.stopped}
 
 Goals(Own : Rival): {game_state_msg.own_score} : {game_state_msg.rival_score}
 
+Half:               {"first" if game_state_msg.first_half else "second"}
+Game Time:          {game_state_msg.seconds_remaining // 60:02d}:{game_state_msg.seconds_remaining % 60:02d}
+Secondary Time:     {game_state_msg.secondary_time}
+
 CTRL-C to quit"""
 
     def loop(self):
         game_state_msg = self.create_game_state_msg()
+        displayed_lines = 0
+        next_publish = 0.0
 
         try:
             print(self.key_mapping_info())
+            # Stay in cbreak mode for the whole loop. Switching modes per key would discard keys
+            # pressed while the state is published or redrawn.
+            tty.setcbreak(sys.stdin.fileno())
 
-            while True:
-                key = self.get_key()
-                if not self.apply_key(game_state_msg, key):
+            while rclpy.ok():
+                # Keep the node clock current, e.g. when running on simulation time
+                rclpy.spin_once(self, timeout_sec=0)
+                key = self.get_key(timeout=max(next_publish - time.monotonic(), 0.0))
+                if key is not None and not self.apply_key(game_state_msg, key):
                     break
+                if not self.clock.update(game_state_msg, self.now_seconds()):
+                    self.logger.warn("Clock jumped backwards, the game clock did not advance for this step")
 
-                game_state_str = self.game_state_info(game_state_msg)
-                # Override the lines: Each \n in the str + the extra \n from print
-                line_count = game_state_str.count("\n") + 1
-                sys.stdout.write("\x1b[A\x1b[K" * line_count)
-                print(game_state_str)
+                # Publish on every change and periodically, like the real GameController
+                if key is not None or time.monotonic() >= next_publish:
+                    game_state_msg.header.stamp = self.get_clock().now().to_msg()
+                    self.publisher.publish(game_state_msg)
+                    next_publish = time.monotonic() + self.publish_period
 
-                self.publisher.publish(game_state_msg)
+                    # Redraw the state below the key mapping
+                    sys.stdout.write("\x1b[A\x1b[K" * displayed_lines)
+                    game_state_str = self.game_state_info(game_state_msg)
+                    print(game_state_str)
+                    displayed_lines = game_state_str.count("\n") + 1
+        except KeyboardInterrupt:
+            pass
         except Exception as e:
             print(e)
         finally:
             termios.tcsetattr(sys.stdin, termios.TCSADRAIN, self.settings)
 
-    def get_key(self):
-        tty.setraw(sys.stdin.fileno())
-        select.select([sys.stdin], [], [], 0)
-        return_key = sys.stdin.read(1)
-        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, self.settings)
-        return return_key
+    def get_key(self, timeout: float) -> str | None:
+        """Returns the next pressed key, or None if no key was pressed within the timeout."""
+        ready, _, _ = select.select([sys.stdin], [], [], timeout)
+        return sys.stdin.read(1) if ready else None
 
 
 if __name__ == "__main__":
@@ -272,4 +293,4 @@ if __name__ == "__main__":
     node = SimGameState()
     node.loop()
     node.destroy_node()
-    rclpy.shutdown()
+    rclpy.try_shutdown()
