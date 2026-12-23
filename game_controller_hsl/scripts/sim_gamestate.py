@@ -12,7 +12,7 @@ import time
 import tty
 
 import rclpy
-from game_controller_hsl.sim_clock import SimGameClock
+from game_controller_hsl.sim_clock import CountdownTimer
 from game_controller_hsl.utils import get_parameters_from_other_node
 from game_controller_hsl_interfaces.msg import GameState
 from rclpy.node import Node
@@ -52,14 +52,15 @@ class SimGameState(Node):
         super().__init__("sim_gamestate")
         self.logger = self.get_logger()
 
-        # Defaults follow the HSL rules: the duration of a half, the time after which the ball is
-        # free during a kick-off, and the rate at which the GameController sends its state.
-        half_duration = self.declare_parameter("half_duration", 600.0).value
-        kickoff_duration = self.declare_parameter("kickoff_ball_free_duration", 10.0).value
+        # Start values of the timers, named after the message fields they fill. The defaults are the
+        # duration of a half and the time after which the ball is free during a kick-off.
+        self.game_clock = CountdownTimer(self.declare_parameter("seconds_remaining", 600.0).value)
+        self.secondary_clock = CountdownTimer(self.declare_parameter("secondary_time", 10.0).value)
+        # The default is the rate at which the GameController sends its state
         self.publish_period = self.declare_parameter("publish_period", 0.5).value
         if self.publish_period <= 0:
             raise ValueError(f"parameter 'publish_period' must be positive, got {self.publish_period}")
-        self.clock = SimGameClock(half_duration, kickoff_duration, self.now_seconds())
+        self.last_time = self.now_seconds()
 
         params = self.load_parameters()
         self.team_id = int(params["team_id"])
@@ -73,6 +74,18 @@ class SimGameState(Node):
 
     def now_seconds(self) -> float:
         return self.get_clock().now().nanoseconds / 1e9
+
+    def advance_clocks(self) -> None:
+        """Accounts the time since the last call to the running timers."""
+        now = self.now_seconds()
+        elapsed = now - self.last_time
+        self.last_time = now
+        if elapsed < 0:
+            # E.g. because a simulation was reset
+            self.logger.warn("Clock jumped backwards, the timers did not advance for this step")
+            return
+        self.game_clock.advance(elapsed)
+        self.secondary_clock.advance(elapsed)
 
     def load_parameters(self) -> dict[str, int | str]:
         """
@@ -108,6 +121,7 @@ class SimGameState(Node):
         game_state_msg = GameState()
         game_state_msg.players_per_team = self.DEFAULT_PLAYERS_PER_TEAM
         game_state_msg.kicking_team = self.team_id
+        game_state_msg.first_half = True
 
         self.sync_team_mates(game_state_msg)
         return game_state_msg
@@ -166,13 +180,16 @@ class SimGameState(Node):
                 game_state_msg.kicking_team = self.team_id
         elif key == "s":
             game_state_msg.stopped = not game_state_msg.stopped
+        elif key == "o":
+            game_state_msg.first_half = not game_state_msg.first_half
+        elif key == "m":
+            self.game_clock.toggle()
+        elif key == "M":
+            self.game_clock.reset()
         elif key == "n":
-            self.clock.start_second_half(game_state_msg)
-            # The second half is kicked off by the other team
-            if game_state_msg.kicking_team == self.team_id:
-                game_state_msg.kicking_team = self.team_id + 1
-            else:
-                game_state_msg.kicking_team = self.team_id
+            self.secondary_clock.toggle()
+        elif key == "N":
+            self.secondary_clock.reset()
         elif key == "+":
             game_state_msg.own_score += 1
             game_state_msg.main_state = GameState.STATE_READY
@@ -221,8 +238,17 @@ t:     toggle kicking team
 s:     toggle stopped state
 +:     increase own score by 1
 -:     increase rival score by 1
-n:     start the second half (resets the game clock, other team kicks off)
+o:     toggle first/second half
+
+m:     start/stop the game time
+M:     reset the game time
+n:     start/stop the secondary time
+N:     reset the secondary time
 """
+
+    @staticmethod
+    def timer_state(timer: CountdownTimer) -> str:
+        return "running" if timer.running else "stopped"
 
     def game_state_info(self, game_state_msg: GameState):
         return f"""
@@ -239,8 +265,8 @@ Stopped:            {game_state_msg.stopped}
 Goals(Own : Rival): {game_state_msg.own_score} : {game_state_msg.rival_score}
 
 Half:               {"first" if game_state_msg.first_half else "second"}
-Game Time:          {game_state_msg.seconds_remaining // 60:02d}:{game_state_msg.seconds_remaining % 60:02d}
-Secondary Time:     {game_state_msg.secondary_time}
+Game Time:          {game_state_msg.seconds_remaining // 60:02d}:{game_state_msg.seconds_remaining % 60:02d} ({self.timer_state(self.game_clock)})
+Secondary Time:     {game_state_msg.secondary_time} ({self.timer_state(self.secondary_clock)})
 
 CTRL-C to quit"""
 
@@ -259,12 +285,15 @@ CTRL-C to quit"""
                 # Keep the node clock current, e.g. when running on simulation time
                 rclpy.spin_once(self, timeout_sec=0)
                 key = self.get_key(timeout=max(next_publish - time.monotonic(), 0.0))
+                # Time passed before the key press belongs to the previous state of the timers
+                self.advance_clocks()
                 if key is not None and not self.apply_key(game_state_msg, key):
                     break
-                if not self.clock.update(game_state_msg, self.now_seconds()):
-                    self.logger.warn("Clock jumped backwards, the game clock did not advance for this step")
+                game_state_msg.seconds_remaining = self.game_clock.seconds
+                game_state_msg.secondary_time = self.secondary_clock.seconds
 
-                # Publish on every change and periodically, like the real GameController
+                # Publish on every change and periodically, like the real GameController. Receivers may
+                # extrapolate the timers, so stopped timers have to be sent repeatedly as well.
                 if key is not None or time.monotonic() >= next_publish:
                     game_state_msg.header.stamp = self.get_clock().now().to_msg()
                     self.publisher.publish(game_state_msg)
